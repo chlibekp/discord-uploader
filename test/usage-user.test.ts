@@ -80,7 +80,7 @@ describe("per-user usage", () => {
     expect(usage.commandsAllTime).toEqual({ stats: 2 });
   });
 
-  it("seeds from existing files exactly once, skipping records older than 100 days", async () => {
+  it("seeds from existing files exactly once, skipping records older than a day bucket", async () => {
     h = await makeHarness();
     const rec = (id: string, createdAt: number, size: number) =>
       saveRecord(h.deps.redis, {
@@ -98,7 +98,7 @@ describe("per-user usage", () => {
       });
     await rec("a", NOW - DAY, 5);
     await rec("b", NOW - DAY, 6);
-    await rec("c", NOW - 200 * DAY, 9);
+    await rec("c", NOW - DAY_TTL_SECONDS * 1000 - DAY, 9);
 
     expect(await seedUsageFromFiles(h.deps.redis, NOW)).toBe(2);
     expect(await seedUsageFromFiles(h.deps.redis, NOW)).toBeNull();

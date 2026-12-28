@@ -1,6 +1,7 @@
 import type { Redis } from "ioredis";
 import { unwrapResult } from "./redis-result.js";
 import { LRU_KEY, getRecord } from "./store.js";
+import type { MediaKind } from "../types.js";
 
 /** Lifetime count of slash commands the bot has executed. */
 export const COMMAND_TOTAL_KEY = "stats:commands:total";
@@ -19,12 +20,16 @@ export const USER_DAY_KEY = (userId: string, day: string) =>
 export const USER_CMDS_KEY = (userId: string) => `usage:${userId}:cmds`;
 export const USAGE_SINCE_KEY = "usage:since";
 export const USAGE_SEEDED_KEY = "usage:seeded:v1";
+/** Uploads per user in one calendar year, so Wrapped can rank without a scan. */
+export const YEAR_UPLOADS_KEY = (year: number | string) =>
+  `usage:year:${year}:uploads`;
 /**
- * A range read also covers the equal period before it, so the widest range
- * (90 days) reaches back over today plus 179 earlier days: 2 × 90 + 1 = 181.
- * Anything shorter leaves the 90D "vs previous period" mostly expired.
+ * Two readers set the floor. The dashboard's 90D range also covers the equal
+ * period before it (2 × 90 + 1 = 181 days). Wrapped reads a whole calendar year
+ * and stays open until 5 January, so on its last day it needs the previous
+ * 1 January: 371 days back in a leap year. 400 leaves some slack on both.
  */
-export const DAY_TTL_SECONDS = 181 * 86_400;
+export const DAY_TTL_SECONDS = 400 * 86_400;
 const DAY_MS = 86_400_000;
 
 export function utcDay(ms: number): string {
@@ -90,14 +95,20 @@ export async function recordUpload(
   userId: string,
   bytes: number,
   now = Date.now(),
+  kind?: MediaKind,
 ): Promise<void> {
-  const day = USER_DAY_KEY(userId, utcDay(now));
-  await redis
+  const date = utcDay(now);
+  const day = USER_DAY_KEY(userId, date);
+  const year = YEAR_UPLOADS_KEY(date.slice(0, 4));
+  const tx = redis
     .multi()
     .hincrby(day, "uploads", 1)
     .hincrby(day, "bytes", bytes)
     .expire(day, DAY_TTL_SECONDS)
-    .exec();
+    .zincrby(year, 1, userId)
+    .expire(year, DAY_TTL_SECONDS);
+  if (kind) tx.hincrby(day, kind === "video" ? "videos" : "images", 1);
+  await tx.exec();
 }
 
 export async function markUsageSince(

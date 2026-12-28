@@ -117,6 +117,8 @@ export async function makeHarness(
     redis,
     fetch: fetchImpl,
     web: await sharedWebRenderer(),
+    // Midsummer, so replies carry no Wrapped alert whenever the suite is run.
+    now: () => Date.UTC(2026, 6, 1),
   };
 
   return {
