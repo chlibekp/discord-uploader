@@ -73,6 +73,18 @@ export const DASHBOARD_COMMAND = {
 } as const;
 
 /**
+ * Registered all year although it only opens for the holidays: registration
+ * happens at boot, and the season must not depend on a restart landing in it.
+ */
+export const WRAPPED_COMMAND = {
+  name: "wrapped",
+  description: "Your year in uploads, open from 20 December to 5 January",
+  type: 1,
+  integration_types: INTEGRATION_TYPES,
+  contexts: CONTEXTS,
+} as const;
+
+/**
  * Guild-scoped, so it is only visible in the operator's own server. Discord has
  * no per-user command visibility, so the handler checks the invoking user id as
  * well; the guild scope only keeps it out of everyone else's command picker.
@@ -91,6 +103,7 @@ export const COMMANDS = [
   STATS_COMMAND,
   SUPPORT_COMMAND,
   DASHBOARD_COMMAND,
+  WRAPPED_COMMAND,
 ];
 
 /**
@@ -99,8 +112,7 @@ export const COMMANDS = [
  *
  * A failure is reported but never fatal: previously registered commands keep
  * working, and refusing to start over a transient Discord 5xx would take the
- * whole service down for no gain. Global command changes can take up to an hour
- * to propagate.
+ * whole service down for no gain. `publishCommands` tries again instead.
  */
 export async function registerCommands(
   config: Config,
@@ -176,5 +188,38 @@ export async function registerAdminCommand(
   } catch (err) {
     console.error("Admin command registration request failed:", err);
     return false;
+  }
+}
+
+/** Waits between attempts: about half an hour in total. */
+const RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 300_000, 1_500_000];
+
+/**
+ * Publish every command as part of a deploy. New commands only reach Discord
+ * here, so a failed attempt is retried rather than left for the next deploy.
+ * Resolves to whether everything was published in the end.
+ */
+export async function publishCommands(
+  config: Config,
+  fetchImpl: typeof fetch = fetch,
+  delays: readonly number[] = RETRY_DELAYS_MS,
+): Promise<boolean> {
+  let globalDone = false;
+  // Without a guild there is nothing to publish, which is not a failure.
+  let adminDone = !config.adminGuildId;
+  if (adminDone) console.log("ADMIN_GUILD_ID unset: /admin is not registered");
+
+  for (let attempt = 0; ; attempt++) {
+    globalDone ||= await registerCommands(config, fetchImpl);
+    adminDone ||= await registerAdminCommand(config, fetchImpl);
+    if (globalDone && adminDone) return true;
+
+    const delay = delays[attempt];
+    if (delay === undefined) {
+      console.error("Giving up on publishing commands until the next boot");
+      return false;
+    }
+    console.warn(`Publishing commands again in ${delay / 1000}s`);
+    await new Promise((resolve) => setTimeout(resolve, delay).unref());
   }
 }

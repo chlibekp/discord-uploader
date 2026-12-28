@@ -7,8 +7,10 @@ export const BLURPLE = 5793266;
 const FOOTER = { text: "ImageUploader • imageuploader.xyz" };
 
 export interface Embed {
+  author?: { name: string; icon_url?: string };
   title?: string;
   description?: string;
+  image?: { url: string };
   fields?: { name: string; value: string; inline?: boolean }[];
   color: number;
   footer: { text: string };

@@ -1,6 +1,6 @@
 # discord-uploader
 
-A Discord bot: `/upload`, `/gallery`, `/stats`, `/info`, `/support` and `/help`. It is **user-installable**, so it works in
+A Discord bot: `/upload`, `/gallery`, `/stats`, `/wrapped`, `/info`, `/support` and `/help`. It is **user-installable**, so it works in
 any server, DM, or group DM you are in — the bot does not have to be a member there.
 
 Running `/upload` replies privately with a link to a web upload page. You drop in an
@@ -41,6 +41,30 @@ a bitmap face bundled under the OFL (see `public/brand/SILKSCREEN-OFL.txt`). It 
 served from this origin because the pages run under a CSP with `font-src 'self'`, and
 it stays crisp only at 8, 12, 16 and 20px, so those are the only sizes used for it.
 Filenames and body copy stay in the system sans, which is legible at any length.
+
+## Wrapped
+
+From 20 December to 5 January (UTC, both days included) `/wrapped` shows each user
+their year: uploads and rank, data sent, photos and videos, active days and streak,
+biggest month, top commands, an upload personality, and a New Year's card. It is one
+private embed with an animated image and **Back** / **Next** buttons. **Share** posts the
+current card to the channel, where anyone can press **Open mine** to see their own.
+
+Until a user opens it, every command reply carries an alert with a button to it. Outside
+those dates `/wrapped` says when it opens next. Nothing has to be switched on: the
+season comes from the clock, January shows the year that just ended, and the command
+stays registered all year.
+
+- **Data** comes from the per-user daily usage buckets, kept for 400 days so a whole
+  calendar year is still there on 5 January. Image and video counts are recorded since
+  Wrapped shipped; a one-time backfill at boot covers files that are still stored.
+- **Images** are drawn in `src/wrapped/art/` by a 320x200 palette framebuffer and written
+  as GIFs, with no native dependencies. The font and mascot are bitmaps in `sprites.ts`;
+  run `node scripts/build-wrapped-sprites.mjs` after replacing either asset. After
+  changing the artwork, bump `ART_VERSION` in `src/wrapped/snapshot.ts`, or Discord keeps
+  serving its cached copies.
+- **Links** are `/wrapped/{id}/{card}.gif`, where the id is a keyed hash naming a frozen
+  copy of the numbers. Anyone with the link can see that card, as with uploaded files.
 
 Runs as a single Railway service with a Redis plugin and a mounted volume.
 
@@ -98,7 +122,9 @@ In the [Developer Portal](https://discord.com/developers/applications):
 
 Command registration happens **inside the service**: on every boot it does a
 `PUT /applications/{id}/commands`, which is a full idempotent replace. There is no
-separate registration script to run. Global commands can take up to an hour to appear.
+separate registration script to run, and new commands go live with the deploy that adds
+them. If Discord refuses, the service keeps retrying for about half an hour. A client that
+was already open may need a reload (Ctrl+R) before its command picker lists them.
 
 ### 2. Railway
 

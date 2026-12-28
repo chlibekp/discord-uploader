@@ -14,6 +14,7 @@ import { metricsRoutes } from "./routes/metrics.js";
 import { statsRoutes } from "./routes/stats.js";
 import { topggRoutes } from "./routes/topgg.js";
 import { uploadRoutes } from "./routes/upload.js";
+import { wrappedRoutes } from "./routes/wrapped.js";
 import { webRoutes, type WebRenderer } from "./web/mount.js";
 
 export interface AppDeps {
@@ -23,6 +24,8 @@ export interface AppDeps {
   fetch: typeof fetch;
   /** The built Astro entry. Unset means every page route answers 404. */
   web?: WebRenderer;
+  /** Clock deciding whether Wrapped is open. Injected so tests can pick a date. */
+  now?: () => number;
 }
 
 export function createApp(deps: AppDeps): Hono<AuthEnv> {
@@ -49,6 +52,7 @@ export function createApp(deps: AppDeps): Hono<AuthEnv> {
   app.route("/", uploadRoutes(deps));
   app.route("/", galleryRoutes(deps));
   app.route("/", fileRoutes(deps));
+  app.route("/", wrappedRoutes(deps));
 
   app.get("/", (c) => c.text("discord-uploader: run /upload in Discord."));
   // Must stay the last route: it hands everything unmatched to Astro.

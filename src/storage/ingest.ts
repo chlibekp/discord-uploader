@@ -259,7 +259,7 @@ export async function ingestUpload(
   await enforceUserQuota(deps, owner.userId, record.size);
   await saveRecord(deps.redis, record);
   try {
-    await recordUpload(deps.redis, owner.userId, record.size, now);
+    await recordUpload(deps.redis, owner.userId, record.size, now, record.kind);
   } catch (err) {
     console.error(`Failed to record upload usage for ${owner.userId}:`, err);
   }

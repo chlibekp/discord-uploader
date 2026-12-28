@@ -33,6 +33,23 @@ import {
   type AdminData,
   type AdminPanel,
 } from "../discord/admin.js";
+import {
+  OPEN_BUTTON_ID,
+  buildCard,
+  buildShared,
+  closedEmbed,
+  emptyEmbed,
+  withAlert,
+  type DiscordUser,
+} from "../wrapped/messages.js";
+import { currentSeason, type Season } from "../wrapped/season.js";
+import {
+  hasOpened,
+  loadSnapshot,
+  markOpened,
+  saveSnapshot,
+} from "../wrapped/snapshot.js";
+import { collectWrapped, hasActivity, hasWrapped } from "../wrapped/stats.js";
 
 const PING = 1;
 const APPLICATION_COMMAND = 2;
@@ -98,6 +115,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
         command !== "stats" &&
         command !== "support" &&
         command !== "dashboard" &&
+        command !== "wrapped" &&
         command !== "admin")
     ) {
       return c.json({ error: "Unsupported interaction" }, 400);
@@ -128,12 +146,22 @@ export function interactionsRoutes(deps: AppDeps): Hono {
       body.member?.user?.username ?? body.user?.username ?? "unknown";
     void logCommandExecution(deps.config, username, command, deps.fetch);
 
+    if (command === "wrapped") {
+      return c.json(await openWrapped(deps, invoker(body)));
+    }
+
+    // Anyone who has not opened this year's Wrapped is told about it on top of
+    // whatever they asked for.
+    const season = await unopenedSeason(deps, userId);
+    const reply = (payload: ReturnType<typeof embedReply>) =>
+      c.json(season ? withAlert(payload, season) : payload);
+
     if (command === "admin") {
-      return c.json(embedReply(...(await renderAdmin(deps, "users", 0))));
+      return reply(embedReply(...(await renderAdmin(deps, "users", 0))));
     }
 
     if (command === "help") {
-      return c.json(
+      return reply(
         embedReply(
           brandedEmbed({
             title: "📤 ImageUploader — Commands",
@@ -143,6 +171,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
               "`/stats` — Show how much you have stored",
               "`/info` — Show infrastructure, resource usage, installs, and bot usage",
               "`/dashboard` — Get a link to your dashboard",
+              "`/wrapped` — Your year in uploads (20 December to 5 January)",
               "`/support` — Get a link to the support page",
               "`/help` — Show this help message",
             ].join("\n"),
@@ -152,7 +181,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
     }
 
     if (command === "support") {
-      return c.json(
+      return reply(
         embedReply(
           brandedEmbed({
             title: "🆘 ImageUploader — Support",
@@ -176,7 +205,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
     }
 
     if (command === "dashboard") {
-      return c.json(
+      return reply(
         embedReply(
           brandedEmbed({
             title: "🗂️ ImageUploader — Dashboard",
@@ -204,11 +233,11 @@ export function interactionsRoutes(deps: AppDeps): Hono {
         collectInfra(deps.config.dataDir, deps.config.discordBotToken),
         getUsageStats(deps.redis),
       ]);
-      return c.json(embedReply(buildInfraEmbed(report, usage)));
+      return reply(embedReply(buildInfraEmbed(report, usage)));
     }
 
     if (!userId || !channelId) {
-      return c.json(
+      return reply(
         ephemeral("Could not determine who or where you are. Try again."),
       );
     }
@@ -220,7 +249,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
       const quota = deps.config.maxUserBytes;
       const pct = quota > 0 ? (used / quota) * 100 : 0;
       if (files.length === 0) {
-        return c.json(
+        return reply(
           embedReply(
             brandedEmbed({
               title: "📊 ImageUploader — Your storage",
@@ -239,7 +268,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
         .map((f) => f.expiresAt)
         .sort((a, b) => a - b)[0];
       const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-      return c.json(
+      return reply(
         embedReply(
           brandedEmbed({
             title: "📊 ImageUploader — Your storage",
@@ -281,7 +310,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
       !isAdmin(deps.config, userId) &&
       !(await hasVoted(deps.redis, deps.config, userId, deps.fetch))
     ) {
-      return c.json(
+      return reply(
         embedReply(
           brandedEmbed({
             title: "🗳️ ImageUploader — Vote to upload",
@@ -316,7 +345,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
       deps.config.rateLimitSessionsPerHour,
     );
     if (!limit.allowed) {
-      return c.json(
+      return reply(
         ephemeral(
           `You're opening links too quickly. Try again in ${minutesUntil(limit.resetAt)} minute(s).`,
         ),
@@ -354,7 +383,7 @@ export function interactionsRoutes(deps: AppDeps): Hono {
     const gallery = session.kind === "gallery";
     const url = `${deps.config.publicUrl}/${gallery ? "g" : "u"}/${session.sid}`;
 
-    return c.json(
+    return reply(
       embedReply(
         brandedEmbed({
           title: gallery
@@ -398,18 +427,23 @@ export function interactionsRoutes(deps: AppDeps): Hono {
   return app;
 }
 
+interface InteractionReply {
+  type: number;
+  data: Record<string, unknown>;
+}
+
 // Discord renders "-# " prefixed lines as small, muted subtext, which keeps
 // the support link readable without competing with the actual reply.
 const SUPPORT_NOTE = "-# Need help? https://imageuploader.xyz/support";
 
-function ephemeral(content: string) {
+function ephemeral(content: string): InteractionReply {
   return {
     type: CHANNEL_MESSAGE_WITH_SOURCE,
     data: { flags: EPHEMERAL, content: `${content}\n${SUPPORT_NOTE}` },
   };
 }
 
-function embedReply(embed: unknown, components?: unknown[]) {
+function embedReply(embed: unknown, components?: unknown[]): InteractionReply {
   return {
     type: CHANNEL_MESSAGE_WITH_SOURCE,
     data: {
@@ -443,6 +477,8 @@ async function handleComponent(deps: AppDeps, body: any) {
     };
   }
 
+  if (action === "wrapped") return handleWrappedButton(deps, body);
+
   if (action !== "del" || !id) {
     return ephemeral("That button no longer does anything.");
   }
@@ -464,6 +500,91 @@ async function handleComponent(deps: AppDeps, body: any) {
   );
 
   return { type: DEFERRED_UPDATE_MESSAGE };
+}
+
+/** In a server the user sits under `member`; in a DM it is at the top level. */
+function invoker(body: any): DiscordUser | undefined {
+  return body.member?.user ?? body.user;
+}
+
+const clock = (deps: AppDeps) => (deps.now ?? Date.now)();
+
+/** The running season, if this user has a recap in it and has not seen it. */
+async function unopenedSeason(
+  deps: AppDeps,
+  userId: string | undefined,
+): Promise<Season | null> {
+  const now = clock(deps);
+  const season = currentSeason(now);
+  if (!season || !userId) return null;
+  try {
+    if (await hasOpened(deps.redis, season.year, userId)) return null;
+    return (await hasWrapped(deps.redis, userId, season.year, now))
+      ? season
+      : null;
+  } catch (err) {
+    // The alert is a garnish; the command it sits on must still be answered.
+    console.error("Failed to check for an unopened Wrapped:", err);
+    return null;
+  }
+}
+
+/** /wrapped itself, the alert's button, and "Open mine" on a shared card. */
+async function openWrapped(
+  deps: AppDeps,
+  user: DiscordUser | undefined,
+): Promise<InteractionReply> {
+  const now = clock(deps);
+  const season = currentSeason(now);
+  if (!season) return embedReply(closedEmbed(now));
+  if (!user?.id) {
+    return ephemeral("Could not determine who you are. Try again.");
+  }
+
+  const stats = await collectWrapped(deps.redis, user.id, season.year, now);
+  if (!hasActivity(stats)) return embedReply(emptyEmbed(season));
+
+  const snapshot = { userId: user.id, stats };
+  const id = await saveSnapshot(deps.redis, deps.config, snapshot);
+  await markOpened(deps.redis, season.year, user.id);
+  return {
+    type: CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      flags: EPHEMERAL,
+      ...buildCard(deps.config, id, snapshot, 0, user),
+    },
+  };
+}
+
+async function handleWrappedButton(
+  deps: AppDeps,
+  body: any,
+): Promise<InteractionReply> {
+  const customId = String(body.data?.custom_id);
+  const user = invoker(body);
+  if (customId === OPEN_BUTTON_ID) return openWrapped(deps, user);
+
+  const [, action, id, page] = customId.split(":");
+  const snapshot =
+    id && (action === "go" || action === "share")
+      ? await loadSnapshot(deps.redis, id)
+      : null;
+  // Paging works from the snapshot, so an open recap survives the season's end.
+  if (!id || !user || snapshot?.userId !== user.id) {
+    return ephemeral("That button no longer does anything.");
+  }
+
+  if (action === "share") {
+    // Not ephemeral: this is the one Wrapped reply meant for the channel.
+    return {
+      type: CHANNEL_MESSAGE_WITH_SOURCE,
+      data: buildShared(deps.config, id, snapshot, Number(page)),
+    };
+  }
+  return {
+    type: UPDATE_MESSAGE,
+    data: buildCard(deps.config, id, snapshot, Number(page), user),
+  };
 }
 
 async function finishButtonDelete(
