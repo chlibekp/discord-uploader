@@ -1,6 +1,6 @@
-Copyright 2026 Hegy
+Copyright 2026-2027 Hegy
 
-Required Notice: Copyright 2026 Hegy (https://imageuploader.xyz)
+Required Notice: Copyright 2026-2027 Hegy (https://imageuploader.xyz)
 
 This software is licensed under the PolyForm Noncommercial License 1.0.0.
 Commercial use is not permitted. For a commercial license, contact the
